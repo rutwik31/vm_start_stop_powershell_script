@@ -1,0 +1,74 @@
+name: Azure VM Start/Stop
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Select action'
+        required: true
+        type: choice
+        options:
+          - start
+          - stop
+      vmNames:
+        description: 'Comma-separated VM names'
+        required: true
+        default: ''
+
+jobs:
+  vm-control:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Azure CLI
+        uses: azure/setup-azure@v3
+
+      - name: Login to Azure
+        run: |
+          az login --service-principal `
+            --username ${{ secrets.AZURE_CLIENT_ID }} `
+            --password ${{ secrets.AZURE_CLIENT_SECRET }} `
+            --tenant ${{ secrets.AZURE_TENANT_ID }}
+          az account set --subscription ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Run VM Start/Stop Script
+        shell: pwsh
+        run: |
+          # Inputs from GitHub UI
+          $action = '${{ github.event.inputs.action }}'
+          $vmNames = '${{ github.event.inputs.vmNames }}'
+          $vmArray = $vmNames.Split(",") | ForEach-Object { $_.Trim() }
+
+          # Get all VMs
+          $allVMs = az vm list -d -o json | ConvertFrom-Json
+
+          foreach ($vmName in $vmArray) {
+            $vmMatch = $allVMs | Where-Object { $_.name -eq $vmName }
+            if (-not $vmMatch) {  
+              Write-Host "❌ VM not found: $vmName"
+              continue
+            }
+            $rgName = $vmMatch.resourceGroup
+            $currentState = $vmMatch.powerState
+
+            if ($action -eq "start") {
+              if ($currentState -eq "VM running") {
+                Write-Host "✅ $vmName is already running. Skipping."
+              } else {
+                Write-Host "▶ Starting VM: $vmName in $rgName"
+                az vm start --name $vmName --resource-group $rgName
+              }
+            } elseif ($action -eq "stop") {
+              if ($currentState -eq "VM deallocated") {
+                Write-Host "✅ $vmName is already stopped. Skipping."
+              } else {
+                Write-Host "⏹ Stopping VM: $vmName in $rgName"
+                az vm stop --name $vmName --resource-group $rgName
+              }
+            } else {
+              Write-Host "Unknown action: $action"
+            }
+          }
+          Write-Host "`nDone."
